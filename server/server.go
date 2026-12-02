@@ -37,13 +37,14 @@ type Config struct {
 // Server represent a chisel service
 type Server struct {
 	*cio.Logger
-	config       *Config
-	fingerprint  string
-	httpServer   *cnet.HTTPServer
-	reverseProxy *httputil.ReverseProxy
-	sessCount    int32
-	sshConfig    *ssh.ServerConfig
-	users        *settings.UserIndex
+	config         *Config
+	fingerprint    string
+	httpServer     *cnet.HTTPServer
+	reverseProxy   *httputil.ReverseProxy
+	sessCount      int32
+	sshConfig      *ssh.ServerConfig
+	users          *settings.UserIndex
+	authConfigured bool
 }
 
 var upgrader = websocket.Upgrader{
@@ -55,9 +56,10 @@ var upgrader = websocket.Upgrader{
 // NewServer creates and returns a new chisel server
 func NewServer(c *Config) (*Server, error) {
 	server := &Server{
-		config:     c,
-		httpServer: cnet.NewHTTPServer(),
-		Logger:     cio.NewLogger("server"),
+		config:         c,
+		httpServer:     cnet.NewHTTPServer(),
+		Logger:         cio.NewLogger("server"),
+		authConfigured: c.AuthFile != "" || c.Auth != "",
 	}
 	server.Info = true
 	server.users = settings.NewUserIndex(server.Logger)
@@ -161,7 +163,7 @@ func (s *Server) Start(host, port string) error {
 // and can be closed by cancelling the provided context
 func (s *Server) StartContext(ctx context.Context, host, port string) error {
 	s.Infof("Fingerprint %s", s.fingerprint)
-	if s.users.Len() > 0 {
+	if s.authEnabled() {
 		s.Infof("User authentication enabled")
 	}
 	if s.reverseProxy != nil {
@@ -195,10 +197,14 @@ func (s *Server) GetFingerprint() string {
 	return s.fingerprint
 }
 
+func (s *Server) authEnabled() bool {
+	return s.authConfigured || s.users.Len() > 0
+}
+
 // authUser is responsible for validating the ssh user / password combination
 func (s *Server) authUser(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 	// check if user authentication is enabled and if not, allow all
-	if s.users.Len() == 0 {
+	if !s.authEnabled() {
 		return nil, nil
 	}
 	// check the user exists and has matching password

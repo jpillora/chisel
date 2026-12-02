@@ -3,8 +3,11 @@ package chserver
 import (
 	"bytes"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jpillora/chisel/share/cio"
 )
@@ -102,6 +105,49 @@ func TestAuthUserAllowAll(t *testing.T) {
 	}
 	if perms != nil {
 		t.Fatalf("expected nil permissions for allow-all, got %+v", perms)
+	}
+}
+
+func TestAuthUserEmptyAuthfile(t *testing.T) {
+	for _, startupEmpty := range []bool{true, false} {
+		name := "after last user is removed"
+		if startupEmpty {
+			name = "at startup"
+		}
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "users.json")
+			contents := `{"alice:secret": ["*"]}`
+			if startupEmpty {
+				contents = `{}`
+			}
+			if err := os.WriteFile(file, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := NewServer(&Config{KeySeed: "empty-authfile", AuthFile: file})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			alice := testConnMeta{user: "alice"}
+			if !startupEmpty {
+				if _, err := s.authUser(alice, []byte("secret")); err != nil {
+					t.Fatalf("initial login failed: %v", err)
+				}
+				if err := os.WriteFile(file, []byte(`{}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(3 * time.Second)
+				for s.users.Len() != 0 && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+				}
+				if s.users.Len() != 0 {
+					t.Fatal("empty authfile was not reloaded")
+				}
+			}
+			if _, err := s.authUser(alice, []byte("secret")); err == nil {
+				t.Fatal("empty authfile accepted a login")
+			}
+		})
 	}
 }
 
