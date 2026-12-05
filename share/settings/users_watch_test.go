@@ -1,10 +1,12 @@
 package settings
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,6 +68,47 @@ func TestWatchRenameOver(t *testing.T) {
 	}
 	if !waitUser(index, "bob") {
 		t.Fatal("rename-over update not detected")
+	}
+}
+
+type logWriterFunc func([]byte) (int, error)
+
+func (write logWriterFunc) Write(p []byte) (int, error) { return write(p) }
+
+func TestWatchRenameDuringInitialLoad(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "users.json")
+	// The warning for this pattern runs after the initial read, while
+	// LoadUsers is still parsing the original file.
+	if err := os.WriteFile(cfg, []byte(`{"alice:pass": ["localhost"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "users.json.tmp")
+	writeUser(t, tmp, "bob")
+
+	index := NewUserIndex(cio.NewLogger("test"))
+	index.Info = true
+	renamed := make(chan error, 1)
+	rename := sync.OnceFunc(func() { renamed <- os.Rename(tmp, cfg) })
+	index.SetOutput(logWriterFunc(func(p []byte) (int, error) {
+		if bytes.Contains(p, []byte("is unanchored")) {
+			rename()
+		}
+		return len(p), nil
+	}))
+	if err := index.LoadUsers(cfg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-renamed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("initial load did not reach the rename")
+	}
+	if !waitUser(index, "bob") {
+		t.Fatal("rename during initial load was not picked up")
 	}
 }
 
