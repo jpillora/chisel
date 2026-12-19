@@ -410,7 +410,11 @@ func TestSocksUDPDisconnectClosesControl(t *testing.T) {
 	if err != io.EOF {
 		t.Fatalf("control did not close on shutdown: %v", err)
 	}
-	// Both ports must be released after the proxy has stopped.
+	control.Close()
+	// Control EOF can arrive before the proxy has closed both listeners.
+	if err := client.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	tcp, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatalf("TCP port retained: %v", err)
