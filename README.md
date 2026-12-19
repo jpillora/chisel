@@ -61,7 +61,8 @@ sudo dnf -y install chisel
 
 ### Source
 
-Building Chisel 1.13.1 from source requires Go 1.26 or newer.
+Chisel 1.13.1 requires Go 1.26 or newer. Use the latest patch release of Go
+so the installed binary includes current security fixes.
 
 ```sh
 $ go install github.com/jpillora/chisel@latest
