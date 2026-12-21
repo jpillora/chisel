@@ -95,21 +95,10 @@ func NewUserIndex(logger *cio.Logger) *UserIndex {
 	}
 }
 
-// LoadUsers is responsible for loading users from a file
+// LoadUsers loads users from a file and watches it for updates.
 func (u *UserIndex) LoadUsers(configFile string) error {
 	u.configFile = configFile
 	u.Infof("Loading configuration file %s", configFile)
-	if err := u.loadUserIndex(); err != nil {
-		return err
-	}
-	if err := u.addWatchEvents(); err != nil {
-		return err
-	}
-	return nil
-}
-
-// addWatchEvents is responsible for watching for updates to the file and reloading
-func (u *UserIndex) addWatchEvents() error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
@@ -129,6 +118,11 @@ func (u *UserIndex) addWatchEvents() error {
 	}
 	//track the resolved path to catch symlink retargets
 	realPath, _ := filepath.EvalSymlinks(configPath)
+	// Register the watch before reading so changes during startup are queued.
+	if err := u.loadUserIndex(); err != nil {
+		watcher.Close()
+		return err
+	}
 	go func() {
 		//collapse event bursts (truncate+write, remove+create) into a
 		//single reload once events settle, so half-written files are
