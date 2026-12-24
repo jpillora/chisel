@@ -222,14 +222,43 @@ func (o *serverOptions) Run() error {
 	return s.Wait()
 }
 
-func setHeader(headers http.Header, arg string) error {
+// parseHeader splits "HeaderName: HeaderContent" into its name and trimmed value.
+func parseHeader(arg string) (key, value string, ok bool) {
 	index := strings.Index(arg, ":")
 	if index < 0 {
+		return "", "", false
+	}
+	return arg[0:index], strings.TrimSpace(arg[index+1:]), true
+}
+
+func setHeader(headers http.Header, arg string) error {
+	key, value, ok := parseHeader(arg)
+	if !ok {
 		return fmt.Errorf(`Invalid header (%s). Should be in the format "HeaderName: HeaderContent"`, arg)
 	}
-	key := arg[0:index]
-	value := arg[index+1:]
-	headers.Set(key, strings.TrimSpace(value))
+	headers.Set(key, value)
+	return nil
+}
+
+// setHeadersFromFile reads one "HeaderName: HeaderContent" per line. Blank
+// lines and lines starting with # are skipped. Errors name the file and line
+// number but never echo the line, since the file usually holds secrets.
+func setHeadersFromFile(headers http.Header, path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("Failed to read header file: %w", err)
+	}
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := parseHeader(line)
+		if !ok || strings.TrimSpace(key) == "" {
+			return fmt.Errorf(`Invalid header in %s on line %d. Should be in the format "HeaderName: HeaderContent"`, path, i+1)
+		}
+		headers.Set(strings.TrimSpace(key), value)
+	}
 	return nil
 }
 
@@ -312,10 +341,11 @@ from the client to the server's <local-interface>:<local-port>.
 // Field order determines the order flags appear in the help text.
 type clientOptions struct {
 	chclient.Config
-	Header   []string `opts:"name=header,short=-" help:"Set a custom header in the form \"HeaderName: HeaderContent\". Can be used multiple times. (e.g --header \"Foo: Bar\" --header \"Hello: World\")"`
-	Hostname string   `opts:"name=hostname,short=-" help:"Optionally set the 'Host' header (defaults to the host found in the server url)."`
-	SNI      string   `opts:"name=sni,short=-" help:"Override the ServerName when using TLS (defaults to the hostname)."`
-	PID      bool     `opts:"name=pid,short=-" help:"Generate pid file in current working directory"`
+	Header     []string `opts:"name=header,short=-" help:"Set a custom header in the form \"HeaderName: HeaderContent\". Can be used multiple times. (e.g --header \"Foo: Bar\" --header \"Hello: World\")"`
+	HeaderFile string   `opts:"name=header-file,short=-" help:"An optional path to a file of custom headers, one \"HeaderName: HeaderContent\" per line. Blank lines and lines starting with # are ignored. Use it for secret header values, which --header would expose in the process list. A --header with the same name overrides the file. Defaults to the CHISEL_HEADER_FILE environment variable."`
+	Hostname   string   `opts:"name=hostname,short=-" help:"Optionally set the 'Host' header (defaults to the host found in the server url)."`
+	SNI        string   `opts:"name=sni,short=-" help:"Override the ServerName when using TLS (defaults to the hostname)."`
+	PID        bool     `opts:"name=pid,short=-" help:"Generate pid file in current working directory"`
 }
 
 func newClientOptions() *clientOptions {
@@ -326,12 +356,29 @@ func newClientOptions() *clientOptions {
 	return o
 }
 
-func (o *clientOptions) Run() error {
-	config := &o.Config
-	for _, header := range o.Header {
-		if err := setHeader(config.Headers, header); err != nil {
+// loadHeaders fills Config.Headers from --header-file (or CHISEL_HEADER_FILE),
+// then from each --header, so a flag overrides the file.
+func (o *clientOptions) loadHeaders() error {
+	if o.HeaderFile == "" {
+		o.HeaderFile = settings.Env("HEADER_FILE")
+	}
+	if o.HeaderFile != "" {
+		if err := setHeadersFromFile(o.Config.Headers, o.HeaderFile); err != nil {
 			return err
 		}
+	}
+	for _, header := range o.Header {
+		if err := setHeader(o.Config.Headers, header); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o *clientOptions) Run() error {
+	config := &o.Config
+	if err := o.loadHeaders(); err != nil {
+		return err
 	}
 	//default auth
 	if config.Auth == "" {
