@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -100,7 +103,7 @@ func TestHelpListsEveryFlag(t *testing.T) {
 			"--fingerprint", "--auth", "--keepalive", "--max-retry-count",
 			"--min-retry-interval", "--max-retry-interval", "--proxy",
 			"--tls-skip-verify", "--tls-ca", "--tls-cert", "--tls-key",
-			"--verbose", "--header", "--hostname", "--sni", "--pid",
+			"--verbose", "--header", "--header-file", "--hostname", "--sni", "--pid",
 		},
 	}
 	for name, newCmd := range helpCommands(t) {
@@ -201,6 +204,7 @@ func TestClientOptions(t *testing.T) {
 		"--proxy", "socks5://localhost:1080",
 		"--header", "Foo: one",
 		"--header", "Bar: two",
+		"--header-file", "headers.txt",
 		"--hostname", "host.example",
 		"--sni", "sni.example",
 		"--tls-ca", "ca.pem",
@@ -225,7 +229,86 @@ func TestClientOptions(t *testing.T) {
 	if want := []string{"Foo: one", "Bar: two"}; !reflect.DeepEqual(client.Header, want) {
 		t.Fatalf("headers: got %q, want %q", client.Header, want)
 	}
+	if client.HeaderFile != "headers.txt" {
+		t.Fatalf("header file: %q", client.HeaderFile)
+	}
 	if client.KeepAlive != 15*time.Second || client.MaxRetryCount != 7 || !client.Config.TLS.SkipVerify || !client.PID || !client.Verbose {
 		t.Fatalf("client options not parsed: %+v", client)
+	}
+}
+
+func writeHeaderFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "headers")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestClientHeaderFile(t *testing.T) {
+	path := writeHeaderFile(t, "# access token\r\nX-Id: abc\r\n\r\n  X-Secret :  s3cret  \nX-Empty:\n")
+	client := newClientOptions()
+	client.HeaderFile = path
+	if err := client.loadHeaders(); err != nil {
+		t.Fatal(err)
+	}
+	want := http.Header{"X-Id": {"abc"}, "X-Secret": {"s3cret"}, "X-Empty": {""}}
+	if !reflect.DeepEqual(client.Config.Headers, want) {
+		t.Fatalf("headers: got %q, want %q", client.Config.Headers, want)
+	}
+}
+
+func TestClientHeaderFileFromEnv(t *testing.T) {
+	t.Setenv("CHISEL_HEADER_FILE", writeHeaderFile(t, "X-Id: from-env\n"))
+	client := newClientOptions()
+	if err := client.loadHeaders(); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.Config.Headers.Get("X-Id"); got != "from-env" {
+		t.Fatalf("X-Id: got %q", got)
+	}
+}
+
+func TestClientHeaderFlagOverridesFileAndEnv(t *testing.T) {
+	t.Setenv("CHISEL_HEADER_FILE", writeHeaderFile(t, "X-Id: from-env\n"))
+	client := newClientOptions()
+	client.HeaderFile = writeHeaderFile(t, "X-Id: from-file\nX-Other: kept\n")
+	client.Header = []string{"X-Id: from-flag"}
+	if err := client.loadHeaders(); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.Config.Headers.Get("X-Id"); got != "from-flag" {
+		t.Fatalf("X-Id: got %q", got)
+	}
+	if got := client.Config.Headers.Get("X-Other"); got != "kept" {
+		t.Fatalf("X-Other: got %q", got)
+	}
+}
+
+func TestClientHeaderFileErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	for name, tc := range map[string]struct {
+		path string
+		want string
+	}{
+		"missing file": {missing, "Failed to read header file"},
+		"no colon":     {writeHeaderFile(t, "X-Id: ok\nsupersecretvalue\n"), "on line 2"},
+		"empty name":   {writeHeaderFile(t, ": supersecretvalue\n"), "on line 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newClientOptions()
+			client.HeaderFile = tc.path
+			err := client.loadHeaders()
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("error %q should contain %q and the path", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "supersecretvalue") {
+				t.Fatalf("error leaks the header line: %q", err)
+			}
+		})
 	}
 }

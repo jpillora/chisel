@@ -353,6 +353,13 @@ $ chisel client --help
     --header, Set a custom header in the form "HeaderName: HeaderContent".
     Can be used multiple times. (e.g --header "Foo: Bar" --header "Hello: World")
 
+    --header-file, An optional path to a file of custom headers, one
+    "HeaderName: HeaderContent" per line. Blank lines and lines starting
+    with # are ignored. Use it for secret header values, which --header
+    would expose in the process list. A --header with the same name
+    overrides the file. Defaults to the CHISEL_HEADER_FILE environment
+    variable.
+
     --hostname, Optionally set the 'Host' header (defaults to the host
     found in the server url).
 
@@ -521,7 +528,7 @@ Less common knobs are environment variables, all read with a `CHISEL_` prefix (e
 | `UDP_MAX_CONNS` | both        | `100`              | max udp flows or return peers; SOCKS UDP associations per listener and destinations per association |
 | `SHUTDOWN_GRACE`| server      | `5s`               | http request drain time on shutdown                |
 
-`HOST`, `PORT`, `AUTH`, and `CHISEL_KEY`/`CHISEL_KEY_FILE` are documented in the `--help` texts above.
+`HOST`, `PORT`, `AUTH`, `CHISEL_KEY`/`CHISEL_KEY_FILE`, and `CHISEL_HEADER_FILE` are documented in the `--help` texts above.
 
 SOCKS UDP uses hard association and destination limits and drops packets beyond them. Each association queues up to 16 outbound datagrams; full queues drop packets without blocking other clients. For SOCKS UDP, nonpositive size/connection limits or idle deadlines use the defaults, and packet size is capped at 65507 bytes. Operating systems can impose a smaller UDP send limit: macOS defaults to 9216 bytes (`net.inet.udp.maxdgram`). The default 9012-byte Chisel limit fits within that bound.
 
