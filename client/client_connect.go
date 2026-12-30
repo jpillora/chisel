@@ -107,8 +107,31 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	conn := cnet.NewWebSocketConn(wsConn)
 	// perform SSH handshake on net.Conn
 	c.Debugf("Handshaking...")
+	// ssh.NewClientConn does not apply ClientConfig.Timeout because the
+	// underlying connection already exists, so bound the handshake here.
+	if timeout := c.sshConfig.Timeout; timeout > 0 {
+		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+			conn.Close()
+			return false, err
+		}
+	}
+	// Close the connection when the context is cancelled while the
+	// handshake is blocked, so shutdown does not wait on a silent server.
+	handshakeStop := make(chan struct{})
+	handshakeWatcher := make(chan struct{})
+	go func() {
+		defer close(handshakeWatcher)
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-handshakeStop:
+		}
+	}()
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, "", c.sshConfig)
+	close(handshakeStop)
+	<-handshakeWatcher
 	if err != nil {
+		conn.Close()
 		e := err.Error()
 		if strings.Contains(e, "unable to authenticate") {
 			c.Infof("Authentication failed")
@@ -116,6 +139,11 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 		} else {
 			c.Infof("%s", e)
 		}
+		return false, err
+	}
+	// Clear the handshake deadline before handing the connection to the tunnel.
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		sshConn.Close()
 		return false, err
 	}
 	defer sshConn.Close()
