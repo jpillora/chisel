@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,14 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
 )
+
+// errNoSSHConn reports that no SSH connection is available yet. A UDP proxy
+// keeps running while the client reconnects, so callers treat it as transient.
+var errNoSSHConn = errors.New("ssh-conn nil")
+
+// udpReconnectDelay keeps a UDP proxy from busy-spinning if getSSH returns
+// immediately while the client is between connections.
+const udpReconnectDelay = 100 * time.Millisecond
 
 // listenUDP is a special listener which forwards packets via
 // the bound ssh connection. tricky part is multiplexing lots of
@@ -115,6 +124,12 @@ func (u *udpListener) runInbound(ctx context.Context) error {
 		//upsert ssh channel
 		uc, err := u.getUDPChan(ctx)
 		if err != nil {
+			if errors.Is(err, errNoSSHConn) {
+				if !waitUDPReconnect(ctx) {
+					return nil
+				}
+				continue
+			}
 			if strings.HasSuffix(err.Error(), "EOF") {
 				continue
 			}
@@ -139,6 +154,12 @@ func (u *udpListener) runOutbound(ctx context.Context) error {
 		//upsert ssh channel
 		uc, err := u.getUDPChan(ctx)
 		if err != nil {
+			if errors.Is(err, errNoSSHConn) {
+				if !waitUDPReconnect(ctx) {
+					return nil
+				}
+				continue
+			}
 			if strings.HasSuffix(err.Error(), "EOF") {
 				continue
 			}
@@ -231,6 +252,19 @@ func (u *udpListener) evictOldestPeer() {
 	}
 }
 
+// waitUDPReconnect waits briefly before retrying without an SSH connection.
+// It returns false when the context is cancelled.
+func waitUDPReconnect(ctx context.Context) bool {
+	timer := time.NewTimer(udpReconnectDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (u *udpListener) getUDPChan(ctx context.Context) (*udpChannel, error) {
 	u.outboundMut.Lock()
 	defer u.outboundMut.Unlock()
@@ -241,7 +275,7 @@ func (u *udpListener) getUDPChan(ctx context.Context) (*udpChannel, error) {
 	//not cached, bind
 	sshConn := u.sshTun.getSSH(ctx)
 	if sshConn == nil {
-		return nil, fmt.Errorf("ssh-conn nil")
+		return nil, errNoSSHConn
 	}
 	//ssh request for udp packets for this proxy's remote,
 	//just "udp" since the remote address is sent with each packet
